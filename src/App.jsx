@@ -1068,7 +1068,7 @@ function QuestionBankView({ questions, onSaveQuestion, onDeleteQuestions, notify
     });
   }, [questions, search, filterType, filterPackage, filterDifficulty]);
 
-  const openNewEditor = () => {
+const openNewEditor = () => {
     setEditingQuestion({
       questionId: generateId('Q'),
       name: 'Paket Latihan Mandiri',
@@ -1086,6 +1086,7 @@ function QuestionBankView({ questions, onSaveQuestion, onDeleteQuestions, notify
         { id: 'B', text: '' },
         { id: 'C', text: '' },
         { id: 'D', text: '' },
+        { id: 'E', text: '' },
       ],
       correctAnswer: 'A',
       subQuestions: [{ subId: 'SUB-1', prompt: '', maxPoints: 10 }],
@@ -1484,27 +1485,59 @@ function QuestionEditorModal({ initial, onClose, onSave, notify }) {
         </div>
 
         {/* Input Khusus Tipe Soal */}
-        {(form.type === 'single_choice' || form.type === 'multiple_select') && (
+{(form.type === 'single_choice' || form.type === 'multiple_select') && (
           <div className="space-y-2">
-            <div className="font-semibold">Opsi Jawaban & Kunci</div>
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">Opsi Jawaban & Kunci (Maksimal 5 Pilihan: A–E)</span>
+              {(form.options || []).length < 5 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const letters = ['A', 'B', 'C', 'D', 'E'];
+                    const current = form.options || [];
+                    const nextLetter = letters[current.length] || `OPT${current.length + 1}`;
+                    setForm({
+                      ...form,
+                      options: [...current, { id: nextLetter, text: '' }],
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold"
+                >
+                  + Tambah Opsi
+                </button>
+              )}
+            </div>
             {(form.options || []).map((opt, idx) => (
-              <div key={opt.id} className="flex items-center gap-2">
+              <div key={opt.id || idx} className="flex items-center gap-2">
                 <span className="w-6 font-bold">{opt.id}.</span>
                 <input
                   type="text"
                   value={opt.text}
                   onChange={(e) => {
-                    const next = [...form.options];
+                    const next = [...(form.options || [])];
                     next[idx] = { ...opt, text: e.target.value };
                     setForm({ ...form, options: next });
                   }}
+                  placeholder={`Isi pilihan ${opt.id}...`}
                   className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
+                {(form.options || []).length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (form.options || []).filter((_, i) => i !== idx);
+                      setForm({ ...form, options: next });
+                    }}
+                    className="px-2 py-1 rounded-lg border border-rose-200 text-rose-600 text-[11px]"
+                  >
+                    Hapus
+                  </button>
+                )}
               </div>
             ))}
             <div>
               <label className="block font-semibold mt-2 mb-1">
-                Kunci Jawaban ({form.type === 'multiple_select' ? 'Pisahkan koma, misal: A,C' : 'Misal: A'}):
+                Kunci Jawaban ({form.type === 'multiple_select' ? 'Pisahkan koma, misal: A,C,E' : 'Misal: E'}):
               </label>
               <input
                 type="text"
@@ -1514,11 +1547,11 @@ function QuestionEditorModal({ initial, onClose, onSave, notify }) {
                     ...form,
                     correctAnswer:
                       form.type === 'multiple_select'
-                        ? e.target.value.split(',').map((s) => s.trim().toUpperCase())
+                        ? e.target.value.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
                         : e.target.value.trim().toUpperCase(),
                   })
                 }
-                className="w-40 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                className="w-48 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
           </div>
@@ -4025,7 +4058,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
         };
 
         if (qType === 'single_choice' || qType === 'multiple_select') {
-          const opts = ['A', 'B', 'C', 'D']
+          const opts = ['A', 'B', 'C', 'D', 'E']
             .map((id) => ({ id, text: getVal(`option${id}`) }))
             .filter((o) => o.text !== '');
           baseQ.options = opts;
@@ -4120,7 +4153,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
     setCsvPreviewRows([]);
   };
 
- const handlePushToGSheet = async () => {
+const handlePushToGSheet = async () => {
     if (!gsheetUrl.trim()) {
       notify('Masukkan URL Web App Google Apps Script terlebih dahulu.', 'error');
       return;
@@ -4152,6 +4185,41 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
         notify(`Push data lokal ke Google Sheets berhasil! (${syncTime})`);
       } else {
         notify(`Gagal sinkronisasi: ${json?.message || 'Respons tidak dikenali'}`, 'error');
+      }
+    } catch (e) {
+      notify(`Gagal terhubung ke Google Sheets: ${e.message}`, 'error');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handlePullFromGSheet = async () => {
+    if (!gsheetUrl.trim()) {
+      notify('Masukkan URL Web App Google Apps Script terlebih dahulu.', 'error');
+      return;
+    }
+    setSyncing(true);
+    try {
+      const res = await fetch(gsheetUrl.trim());
+      const json = await res.json();
+      const incoming = json?.data ?? json?.payload ?? null;
+      if (json?.status === 'ok' || json?.status === 'success') {
+        if (!incoming || typeof incoming !== 'object') {
+          notify('Terhubung ke Google Sheets, tetapi belum ada data cadangan tersimpan.');
+          return;
+        }
+        const syncTime = json.syncedAt || new Date().toISOString();
+        setDb((prev) => ({
+          ...prev,
+          questions: Array.isArray(incoming.questions) ? incoming.questions : prev.questions,
+          quizTemplates: Array.isArray(incoming.quizTemplates) ? incoming.quizTemplates : prev.quizTemplates,
+          examAttempts: Array.isArray(incoming.examAttempts) ? incoming.examAttempts : prev.examAttempts,
+          flashcards: Array.isArray(incoming.flashcards) ? incoming.flashcards : prev.flashcards,
+          settings: { ...prev.settings, gsheetUrl: gsheetUrl.trim(), lastSyncAt: syncTime },
+        }));
+        notify('Pull data dari Google Sheets berhasil!');
+      } else {
+        notify(`Gagal menarik data: ${json?.message || 'Respons tidak dikenali'}`, 'error');
       }
     } catch (e) {
       notify(`Gagal terhubung ke Google Sheets: ${e.message}`, 'error');
@@ -4645,7 +4713,35 @@ export default function App() {
     const limit = Number(tpl.settings?.questionLimit) || ordered.length;
     ordered = ordered.slice(0, limit);
 
-    const snapshots = ordered.map((q) => JSON.parse(JSON.stringify(q)));
+const snapshots = ordered.map((q) => {
+      const copy = JSON.parse(JSON.stringify(q));
+      if (
+        tpl.settings?.shuffleOptions &&
+        (copy.type === 'single_choice' || copy.type === 'multiple_select') &&
+        Array.isArray(copy.options) &&
+        copy.options.length > 1
+      ) {
+        const texts = copy.options.map((o) => o.text);
+        for (let i = texts.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [texts[i], texts[j]] = [texts[j], texts[i]];
+        }
+        const letters = ['A', 'B', 'C', 'D', 'E'];
+        const mapOldToNew = {};
+        copy.options = copy.options.map((opt, idx) => {
+          const newId = letters[idx] || opt.id;
+          mapOldToNew[String(opt.id).toUpperCase()] = newId;
+          return { id: newId, text: texts[idx] };
+        });
+        if (Array.isArray(copy.correctAnswer)) {
+          copy.correctAnswer = copy.correctAnswer.map((ans) => mapOldToNew[String(ans).toUpperCase()] || ans);
+        } else if (typeof copy.correctAnswer === 'string') {
+          copy.correctAnswer = mapOldToNew[copy.correctAnswer.toUpperCase()] || copy.correctAnswer;
+        }
+      }
+      return copy;
+    });
+
     const durationMin = Number(tpl.settings?.examDurationMinutes ?? 30);
     const attemptId = generateId('ATT');
 
