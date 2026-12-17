@@ -261,6 +261,7 @@ function getInitialDemoDb() {
           { id: 'B', text: 'Rp20,00' },
           { id: 'C', text: 'Rp25,00' },
           { id: 'D', text: 'Rp30,00' },
+          { id: 'E', text: 'Rp35,00' },
         ],
         correctAnswer: 'B',
         referenceAnswer: 'B. Rp20,00',
@@ -648,7 +649,6 @@ function InteractiveQuestionRenderer({ question, value, onChange, disabled = fal
     );
   }
 
-  // Default: Drag Point / Interactive Coordinate Plane
   const currentPoint =
     value && typeof value === 'object' && value.x !== undefined
       ? value
@@ -707,7 +707,6 @@ function InteractiveQuestionRenderer({ question, value, onChange, disabled = fal
           </g>
         ))}
 
-        {/* Garis Referensi */}
         {(cfg.lines || []).map((ln, idx) => (
           <g key={`ln-${idx}`}>
             <line
@@ -726,7 +725,6 @@ function InteractiveQuestionRenderer({ question, value, onChange, disabled = fal
           </g>
         ))}
 
-        {/* Titik Interaktif Peserta */}
         <circle
           cx={toSvgX(currentPoint.x)}
           cy={toSvgY(currentPoint.y)}
@@ -901,10 +899,10 @@ function recalculateAttemptScores(attempt) {
 }
 
 // ============================================================================
-// DASHBOARD VIEW
+// DASHBOARD VIEW (ANALISIS TOPIK, DRILL SOAL SALAH/RAGU & STATUS GSHEET)
 // ============================================================================
 
-function DashboardView({ db, onNavigate, onStartTemplate }) {
+function DashboardView({ db, onNavigate, onStartTemplate, onStartDrillQuestions, onResumeAttempt }) {
   const dueFlashcards = useMemo(
     () => db.flashcards.filter((c) => !c.nextDueAt || new Date(c.nextDueAt) <= new Date()).length,
     [db.flashcards]
@@ -913,10 +911,62 @@ function DashboardView({ db, onNavigate, onStartTemplate }) {
     () => db.examAttempts.filter((a) => a.status === 'completed'),
     [db.examAttempts]
   );
+  const inProgressAttempts = useMemo(
+    () => db.examAttempts.filter((a) => a.status === 'in_progress'),
+    [db.examAttempts]
+  );
   const interactiveCount = useMemo(
     () => db.questions.filter((q) => q.type === 'interactive' || q.isInteractive).length,
     [db.questions]
   );
+
+  const avgScore = useMemo(() => {
+    if (completedAttempts.length === 0) return 0;
+    const sum = completedAttempts.reduce((acc, a) => acc + (Number(a.scorePercentage) || 0), 0);
+    return Math.round((sum / completedAttempts.length) * 10) / 10;
+  }, [completedAttempts]);
+
+  const provisionalCount = useMemo(
+    () => completedAttempts.reduce((acc, a) => acc + (Number(a.pendingEssayCount) || 0), 0),
+    [completedAttempts]
+  );
+
+  const { weakestTopics, weakOrMarkedIds } = useMemo(() => {
+    const topicStats = {};
+    const weakSet = new Set();
+
+    completedAttempts.forEach((att) => {
+      const snaps = att.snapshots || [];
+      const results = att.itemResults || {};
+      const marked = new Set(att.markedIds || []);
+
+      snaps.forEach((q) => {
+        const topic = q.topic || 'Umum';
+        if (!topicStats[topic]) topicStats[topic] = { topic, correct: 0, total: 0 };
+        topicStats[topic].total += 1;
+
+        const r = results[q.questionId];
+        if (r?.status === 'correct' || r?.status === 'evaluated') {
+          topicStats[topic].correct += 1;
+        }
+        if (r?.status === 'incorrect' || r?.status === 'partial' || marked.has(q.questionId)) {
+          if (db.questions.some((bq) => bq.questionId === q.questionId)) {
+            weakSet.add(q.questionId);
+          }
+        }
+      });
+    });
+
+    const sortedTopics = Object.values(topicStats)
+      .map((t) => ({
+        ...t,
+        pct: t.total > 0 ? Math.round((t.correct / t.total) * 100) : 0,
+      }))
+      .sort((a, b) => a.pct - b.pct)
+      .slice(0, 4);
+
+    return { weakestTopics: sortedTopics, weakOrMarkedIds: Array.from(weakSet) };
+  }, [completedAttempts, db.questions]);
 
   return (
     <div className="space-y-8">
@@ -928,6 +978,14 @@ function DashboardView({ db, onNavigate, onStartTemplate }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
+          {inProgressAttempts.length > 0 && (
+            <button
+              onClick={() => onResumeAttempt(inProgressAttempts[0].attemptId)}
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold flex items-center gap-2"
+            >
+              <PlayCircle className="w-4 h-4" /> Lanjutkan Ujian ({inProgressAttempts.length})
+            </button>
+          )}
           <button
             onClick={() => onNavigate('gsheet')}
             className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold flex items-center gap-2"
@@ -944,25 +1002,106 @@ function DashboardView({ db, onNavigate, onStartTemplate }) {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <button
+          onClick={() => onNavigate('bank')}
+          className="text-left p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300"
+        >
           <div className="text-xs font-medium text-slate-500">Total Bank Soal</div>
           <div className="text-2xl font-bold mt-2">{db.questions.length}</div>
           <div className="text-[11px] text-slate-400 mt-1">Termasuk {interactiveCount} soal interaktif</div>
-        </div>
-        <div className="p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+        </button>
+        <button
+          onClick={() => onNavigate('builder')}
+          className="text-left p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300"
+        >
           <div className="text-xs font-medium text-slate-500">Template Ujian</div>
           <div className="text-2xl font-bold mt-2">{db.quizTemplates.length}</div>
           <div className="text-[11px] text-slate-400 mt-1">Siap dikerjakan kapan saja</div>
-        </div>
-        <div className="p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <div className="text-xs font-medium text-slate-500">Ujian Selesai</div>
-          <div className="text-2xl font-bold mt-2">{completedAttempts.length}</div>
-          <div className="text-[11px] text-slate-400 mt-1">Riwayat tersimpan permanen</div>
-        </div>
-        <div className="p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+        </button>
+        <button
+          onClick={() => onNavigate('history')}
+          className="text-left p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300"
+        >
+          <div className="text-xs font-medium text-slate-500">Rata-Rata Nilai Ujian</div>
+          <div className="text-2xl font-bold mt-2">{avgScore}%</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {completedAttempts.length} selesai • {provisionalCount} esai menunggu nilai
+          </div>
+        </button>
+        <button
+          onClick={() => onNavigate('flashcards')}
+          className="text-left p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300"
+        >
           <div className="text-xs font-medium text-slate-500">Flashcard Jatuh Tempo</div>
           <div className="text-2xl font-bold mt-2">{dueFlashcards}</div>
           <div className="text-[11px] text-slate-400 mt-1">Dari total {db.flashcards.length} kartu</div>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-base">Fokus Evaluasi Topik</h2>
+            {weakOrMarkedIds.length > 0 && (
+              <button
+                onClick={() => onStartDrillQuestions('Drill Soal Salah & Ragu', weakOrMarkedIds)}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+              >
+                Latih Ulang Soal Salah / Ragu ({weakOrMarkedIds.length})
+              </button>
+            )}
+          </div>
+
+          {weakestTopics.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              Selesaikan minimal 1 ujian untuk melihat analisis ketepatan per topik.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {weakestTopics.map((st) => {
+                const topicQIds = db.questions.filter((q) => (q.topic || 'Umum') === st.topic).map((q) => q.questionId);
+                return (
+                  <div
+                    key={st.topic}
+                    className="p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-sm">{st.topic}</div>
+                      <div className="text-slate-500">
+                        Akurasi: <strong>{st.pct}%</strong> ({st.correct}/{st.total} soal benar)
+                      </div>
+                    </div>
+                    {topicQIds.length > 0 && (
+                      <button
+                        onClick={() => onStartDrillQuestions(`Drill Topik: ${st.topic}`, topicQIds)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold"
+                      >
+                        Latih Topik Ini
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between gap-4">
+          <div className="space-y-2">
+            <h2 className="font-bold text-base">Status Sinkronisasi GSheet</h2>
+            <div className="text-xs text-slate-500">
+              URL Web App: <strong>{db.settings?.gsheetUrl ? 'Terpasang' : 'Belum diatur'}</strong>
+            </div>
+            <div className="text-xs text-slate-500">
+              Sinkronisasi terakhir: <strong>{formatDateID(db.settings?.lastSyncAt)}</strong>
+            </div>
+          </div>
+          <button
+            onClick={() => onNavigate('gsheet')}
+            className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+          >
+            Kelola GSheet & Backup
+          </button>
         </div>
       </div>
 
@@ -1038,14 +1177,15 @@ function DashboardView({ db, onNavigate, onStartTemplate }) {
 }
 
 // ============================================================================
-// QUESTION BANK VIEW & MODAL EDITOR SOAL
+// QUESTION BANK VIEW & MODAL EDITOR SOAL (EDIT/HAPUS PER SOAL & PER PAKET)
 // ============================================================================
 
-function QuestionBankView({ questions, onSaveQuestion, onDeleteQuestions, notify }) {
+function QuestionBankView({ questions, onSaveQuestion, onDeleteQuestions, onRenamePackage, onDeletePackage, notify }) {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('ALL');
   const [filterPackage, setFilterPackage] = useState('ALL');
   const [filterDifficulty, setFilterDifficulty] = useState('ALL');
+  const [renamePkgInput, setRenamePkgInput] = useState('');
   const [editingQuestion, setEditingQuestion] = useState(null);
   const [previewQuestion, setPreviewQuestion] = useState(null);
 
@@ -1068,10 +1208,10 @@ function QuestionBankView({ questions, onSaveQuestion, onDeleteQuestions, notify
     });
   }, [questions, search, filterType, filterPackage, filterDifficulty]);
 
-const openNewEditor = () => {
+  const openNewEditor = () => {
     setEditingQuestion({
       questionId: generateId('Q'),
-      name: 'Paket Latihan Mandiri',
+      name: filterPackage !== 'ALL' ? filterPackage : 'Paket Latihan Mandiri',
       examType: 'Practice',
       topic: 'Umum',
       subtopic: '',
@@ -1166,6 +1306,72 @@ const openNewEditor = () => {
             </option>
           ))}
         </select>
+      </div>
+
+      {/* Manajemen per Paket Soal */}
+      <div className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold">Kelola Paket:</span>
+          <select
+            value={filterPackage}
+            onChange={(e) => setFilterPackage(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+          >
+            <option value="ALL">-- Pilih Paket Soal --</option>
+            {packageNames.map((p) => {
+              const count = questions.filter((q) => q.name === p).length;
+              return (
+                <option key={p} value={p}>
+                  {p} ({count} soal)
+                </option>
+              );
+            })}
+          </select>
+
+          {filterPackage !== 'ALL' && (
+            <>
+              <input
+                type="text"
+                value={renamePkgInput}
+                onChange={(e) => setRenamePkgInput(e.target.value)}
+                placeholder="Nama paket baru..."
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!renamePkgInput.trim()) {
+                    notify('Masukkan nama paket baru terlebih dahulu.', 'error');
+                    return;
+                  }
+                  const nextName = renamePkgInput.trim();
+                  onRenamePackage(filterPackage, nextName);
+                  setFilterPackage(nextName);
+                  setRenamePkgInput('');
+                  notify(`Paket berhasil diubah menjadi "${nextName}".`);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold"
+              >
+                Simpan Nama Paket
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeletePackage(filterPackage);
+                  setFilterPackage('ALL');
+                  setRenamePkgInput('');
+                  notify('Seluruh soal pada paket tersebut telah dihapus.');
+                }}
+                className="px-3 py-1.5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold"
+              >
+                Hapus Seluruh Paket
+              </button>
+            </>
+          )}
+        </div>
+        <div className="text-slate-400">
+          Menampilkan {filtered.length} dari {questions.length} soal
+        </div>
       </div>
 
       {/* Tabel Soal */}
@@ -1424,7 +1630,6 @@ function QuestionEditorModal({ initial, onClose, onSave, notify }) {
           </div>
         </div>
 
-        {/* Rich Toolbar */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="font-semibold">Teks Pertanyaan / Stimulus</label>
@@ -1457,7 +1662,6 @@ function QuestionEditorModal({ initial, onClose, onSave, notify }) {
           />
         </div>
 
-        {/* Gambar Soal (URL atau Upload) */}
         <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
           <div className="font-semibold">Gambar / Grafik Pendukung (Semua Tipe Soal)</div>
           <div className="flex flex-col sm:flex-row gap-2">
@@ -1484,8 +1688,7 @@ function QuestionEditorModal({ initial, onClose, onSave, notify }) {
           )}
         </div>
 
-        {/* Input Khusus Tipe Soal */}
-{(form.type === 'single_choice' || form.type === 'multiple_select') && (
+        {(form.type === 'single_choice' || form.type === 'multiple_select') && (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold">Opsi Jawaban & Kunci (Maksimal 5 Pilihan: A–E)</span>
@@ -1710,7 +1913,6 @@ function InteractiveQuestionsView({ questions, onSaveQuestion, onDeleteQuestions
   const [simQuestion, setSimQuestion] = useState(null);
   const [simAnswer, setSimAnswer] = useState(null);
 
-  // Builder State
   const [bTitle, setBTitle] = useState('Titik Keseimbangan Pasar');
   const [bTopic, setBTopic] = useState('Ekonomi Mikro');
   const [bType, setBType] = useState('drag_point');
@@ -1947,7 +2149,6 @@ function InteractiveQuestionsView({ questions, onSaveQuestion, onDeleteQuestions
         </div>
       )}
 
-      {/* Daftar Soal Interaktif */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {interactiveList.map((q) => (
           <div
@@ -2029,7 +2230,7 @@ function InteractiveQuestionsView({ questions, onSaveQuestion, onDeleteQuestions
 }
 
 // ============================================================================
-// CUSTOM QUIZ BUILDER (PENCARIAN, KATEGORI PAKET, SAMPLING & CUSTOM WAKTU)
+// CUSTOM QUIZ BUILDER
 // ============================================================================
 
 function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplate, onStartExam, notify }) {
@@ -2045,7 +2246,6 @@ function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplat
   const [autoSubmit, setAutoSubmit] = useState(true);
   const [allowBackNav, setAllowBackNav] = useState(true);
 
-  // Filter & Pencarian Paket Soal
   const [searchQ, setSearchQ] = useState('');
   const [catPackage, setCatPackage] = useState('ALL');
   const [catType, setCatType] = useState('ALL');
@@ -2138,7 +2338,6 @@ function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplat
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Kolom Kiri: Pengaturan Ujian & Custom Menit */}
         <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 text-xs">
           <div className="font-bold text-base">1. Konfigurasi Ujian & Waktu</div>
 
@@ -2225,7 +2424,6 @@ function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplat
           </button>
         </div>
 
-        {/* Kolom Kanan: Pencarian, Filter Paket Soal & Seleksi */}
         <div className="lg:col-span-2 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-bold text-base">2. Pilih Soal dari Bank Soal ({selectedIds.length} terpilih)</div>
@@ -2331,7 +2529,6 @@ function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplat
         </div>
       </div>
 
-      {/* Daftar Template Tersimpan */}
       <div className="space-y-3">
         <h2 className="font-bold text-base">Daftar Quiz Template Tersimpan</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2370,57 +2567,119 @@ function QuizBuilderView({ questions, templates, onSaveTemplate, onDeleteTemplat
 }
 
 // ============================================================================
-// CBT EXAM INTERFACE (PERSISTENT TIMER, AUTOSAVE & NAVIGATOR)
+// CBT EXAM INTERFACE (PAUSE AKURAT, PELACAKAN JEDA & RESUME)
 // ============================================================================
 
 function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistory }) {
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [remainingSec, setRemainingSec] = useState(() =>
-    attempt.deadlineMs ? Math.max(0, Math.floor((attempt.deadlineMs - Date.now()) / 1000)) : null
-  );
   const [paused, setPaused] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
-  const snapshots = attempt.snapshots || [];
-  const currentQuestion = snapshots[currentIndex] || snapshots[0];
+  const initialRemaining = useMemo(() => {
+    if (attempt.settings?.examDurationMinutes <= 0 && !attempt.deadlineMs && attempt.remainingSec == null) {
+      return null;
+    }
+    if (typeof attempt.remainingSec === 'number') {
+      if (attempt.deadlineMs && attempt.status === 'in_progress') {
+        return Math.max(0, Math.floor((attempt.deadlineMs - Date.now()) / 1000));
+      }
+      return Math.max(0, Math.floor(attempt.remainingSec));
+    }
+    if (attempt.deadlineMs) {
+      return Math.max(0, Math.floor((attempt.deadlineMs - Date.now()) / 1000));
+    }
+    return null;
+  }, [attempt.attemptId]);
+
+  const [remainingSec, setRemainingSec] = useState(initialRemaining);
 
   useEffect(() => {
-    if (!attempt.deadlineMs || paused) return;
+    if (remainingSec === null || paused) return;
     const timer = setInterval(() => {
-      const left = Math.max(0, Math.floor((attempt.deadlineMs - Date.now()) / 1000));
-      setRemainingSec(left);
-      if (left <= 0 && attempt.settings?.autoSubmit !== false) {
-        clearInterval(timer);
-        onSubmitAttempt(attempt);
-      }
+      setRemainingSec((prev) => {
+        const next = Math.max(0, (prev ?? 0) - 1);
+        if (next <= 0) {
+          clearInterval(timer);
+          if (attempt.settings?.autoSubmit !== false) {
+            onSubmitAttempt({ ...attempt, remainingSec: 0, deadlineMs: null });
+          }
+          return 0;
+        }
+        return next;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [attempt, paused, onSubmitAttempt]);
+  }, [remainingSec === null, paused, attempt, onSubmitAttempt]);
+
+  useEffect(() => {
+    if (remainingSec === null) return;
+    const saver = setInterval(() => {
+      onUpdateAttempt({
+        ...attempt,
+        remainingSec,
+        deadlineMs: paused ? null : Date.now() + remainingSec * 1000,
+      });
+    }, 3000);
+    return () => clearInterval(saver);
+  }, [remainingSec, paused, attempt, onUpdateAttempt]);
+
+  const handleTogglePause = () => {
+    if (!paused) {
+      setPaused(true);
+      onUpdateAttempt({
+        ...attempt,
+        remainingSec: remainingSec ?? 0,
+        deadlineMs: null,
+        pausedAtMs: Date.now(),
+      });
+    } else {
+      const safeRem = remainingSec ?? attempt.remainingSec ?? 0;
+      const addedPauseSec = attempt.pausedAtMs
+        ? Math.max(0, Math.round((Date.now() - attempt.pausedAtMs) / 1000))
+        : 0;
+      setPaused(false);
+      onUpdateAttempt({
+        ...attempt,
+        remainingSec: safeRem,
+        deadlineMs: Date.now() + safeRem * 1000,
+        pausedDurationSec: (attempt.pausedDurationSec || 0) + addedPauseSec,
+        pausedAtMs: null,
+      });
+    }
+  };
 
   const goToIndex = (idx) => {
-    if (idx < 0 || idx >= snapshots.length) return;
-    const qId = snapshots[idx].questionId;
+    if (idx < 0 || idx >= (attempt.snapshots || []).length) return;
+    const qId = attempt.snapshots[idx].questionId;
     const visited = new Set(attempt.visitedIds || []);
     visited.add(qId);
-    onUpdateAttempt({ ...attempt, visitedIds: Array.from(visited) });
+    onUpdateAttempt({ ...attempt, visitedIds: Array.from(visited), remainingSec });
     setCurrentIndex(idx);
   };
 
   const setAnswerForCurrent = (val) => {
+    const snapshots = attempt.snapshots || [];
+    const currentQuestion = snapshots[currentIndex];
     if (!currentQuestion) return;
     onUpdateAttempt({
       ...attempt,
+      remainingSec,
       answers: { ...(attempt.answers || {}), [currentQuestion.questionId]: val },
     });
   };
 
   const toggleMarkReview = () => {
+    const snapshots = attempt.snapshots || [];
+    const currentQuestion = snapshots[currentIndex];
     if (!currentQuestion) return;
     const set = new Set(attempt.markedIds || []);
     if (set.has(currentQuestion.questionId)) set.delete(currentQuestion.questionId);
     else set.add(currentQuestion.questionId);
-    onUpdateAttempt({ ...attempt, markedIds: Array.from(set) });
+    onUpdateAttempt({ ...attempt, markedIds: Array.from(set), remainingSec });
   };
+
+  const snapshots = attempt.snapshots || [];
+  const currentQuestion = snapshots[currentIndex] || snapshots[0];
 
   if (!currentQuestion) {
     return (
@@ -2439,7 +2698,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
 
   return (
     <div className="max-w-6xl mx-auto space-y-5">
-      {/* Header CBT */}
       <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="font-bold text-sm sm:text-base">{attempt.title}</div>
@@ -2448,15 +2706,15 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
           </div>
         </div>
         <div className="flex items-center gap-2.5">
-          {attempt.deadlineMs && attempt.settings?.showTimer !== false && (
+          {remainingSec !== null && attempt.settings?.showTimer !== false && (
             <div className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-mono text-sm font-bold flex items-center gap-1.5">
               <Clock className="w-4 h-4" /> {formatSeconds(remainingSec)}
             </div>
           )}
-          {attempt.settings?.allowPause !== false && attempt.deadlineMs && (
+          {attempt.settings?.allowPause !== false && remainingSec !== null && (
             <button
               type="button"
-              onClick={() => setPaused(!paused)}
+              onClick={handleTogglePause}
               className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1"
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
@@ -2475,10 +2733,12 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
 
       {paused ? (
         <div className="p-12 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-4">
-          <div className="text-lg font-bold">Ujian Dijeda (Paused)</div>
-          <p className="text-xs text-slate-500">Klik tombol di bawah untuk melanjutkan pengerjaan soal.</p>
+          <div className="text-lg font-bold">Ujian Dijeda (Timer Dihentikan)</div>
+          <p className="text-xs text-slate-500">
+            Sisa waktu terkunci di <strong>{formatSeconds(remainingSec)}</strong>. Klik tombol di bawah untuk melanjutkan.
+          </p>
           <button
-            onClick={() => setPaused(false)}
+            onClick={handleTogglePause}
             className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold"
           >
             Lanjutkan Ujian
@@ -2486,7 +2746,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
-          {/* Area Utama Soal */}
           <div className="lg:col-span-3 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-6">
             <div className="flex items-center justify-between text-xs">
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold">
@@ -2507,7 +2766,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
 
             <RichQuestionContent question={currentQuestion} />
 
-            {/* Kontrol Jawaban Per Tipe */}
             <div className="pt-2">
               {currentQuestion.type === 'single_choice' && (
                 <div className="space-y-2.5">
@@ -2673,7 +2931,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
               )}
             </div>
 
-            {/* Navigasi Bawah */}
             <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
               <button
                 type="button"
@@ -2701,7 +2958,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
             </div>
           </div>
 
-          {/* Panel Navigator Nomor Soal */}
           <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 h-fit">
             <div className="font-bold text-xs uppercase tracking-wider text-slate-500">Navigasi Soal</div>
             <div className="grid grid-cols-5 gap-2">
@@ -2740,7 +2996,6 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
         </div>
       )}
 
-      {/* Konfirmasi Submit Ujian */}
       {confirmSubmitOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 space-y-4 border border-slate-200 dark:border-slate-800">
@@ -2758,7 +3013,7 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
               <button
                 onClick={() => {
                   setConfirmSubmitOpen(false);
-                  onSubmitAttempt(attempt);
+                  onSubmitAttempt({ ...attempt, remainingSec });
                 }}
                 className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold"
               >
@@ -2776,7 +3031,7 @@ function CBTExamView({ attempt, onUpdateAttempt, onSubmitAttempt, onExitToHistor
 // EXAM HISTORY & RESULT + MANUAL AI ESSAY GRADING WORKFLOW
 // ============================================================================
 
-function ExamHistoryView({ attempts, onOpenResult, onDeleteAttempt, notify }) {
+function ExamHistoryView({ attempts, onOpenResult, onResumeAttempt, onDeleteAttempt, notify }) {
   return (
     <div className="space-y-6">
       <div>
@@ -2805,18 +3060,34 @@ function ExamHistoryView({ attempts, onOpenResult, onDeleteAttempt, notify }) {
               </div>
               <div className="flex items-center gap-4">
                 <div className="text-right">
-                  <div className="text-lg font-bold">{att.scorePercentage ?? 0}%</div>
+                  <div className="text-lg font-bold">
+                    {att.status === 'in_progress' ? 'Sedang Dikerjakan' : `${att.scorePercentage ?? 0}%`}
+                  </div>
                   <div className="text-[11px] text-slate-400">
-                    {att.earnedPoints ?? 0}/{att.maxPoints ?? 0} poin •{' '}
-                    {att.gradingState === 'provisional' ? 'Menunggu Nilai Essay' : 'Final'}
+                    {att.status === 'in_progress'
+                      ? att.remainingSec != null
+                        ? `Sisa ${formatSeconds(att.remainingSec)}`
+                        : 'Tanpa batas waktu'
+                      : `${att.earnedPoints ?? 0}/${att.maxPoints ?? 0} poin • ${
+                          att.gradingState === 'provisional' ? 'Menunggu Nilai Essay' : 'Final'
+                        }`}
                   </div>
                 </div>
-                <button
-                  onClick={() => onOpenResult(att.attemptId)}
-                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
-                >
-                  Buka Hasil & Pembahasan
-                </button>
+                {att.status === 'in_progress' ? (
+                  <button
+                    onClick={() => onResumeAttempt(att.attemptId)}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold"
+                  >
+                    Lanjutkan Ujian
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => onOpenResult(att.attemptId)}
+                    className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+                  >
+                    Buka Hasil & Pembahasan
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     onDeleteAttempt(att.attemptId);
@@ -2841,6 +3112,25 @@ function ResultAndAIGradingView({ attempt, participantLabel, onUpdateAttempt, on
 
   const snapshots = attempt.snapshots || [];
   const essayQuestions = snapshots.filter((q) => q.type === 'essay');
+
+  const allocatedSec =
+    typeof attempt.allocatedSeconds === 'number'
+      ? attempt.allocatedSeconds
+      : attempt.settings?.examDurationMinutes > 0
+      ? Number(attempt.settings.examDurationMinutes) * 60
+      : null;
+
+  const elapsedWallSec =
+    attempt.startedAt && attempt.submittedAt
+      ? Math.max(0, Math.round((new Date(attempt.submittedAt).getTime() - new Date(attempt.startedAt).getTime()) / 1000))
+      : null;
+
+  const actualUsedSec =
+    elapsedWallSec !== null
+      ? Math.max(0, elapsedWallSec - Number(attempt.pausedDurationSec || 0))
+      : allocatedSec !== null && typeof attempt.remainingSec === 'number'
+      ? Math.max(0, allocatedSec - attempt.remainingSec)
+      : null;
 
   const buildAiGradingPackText = () => {
     const batchId = generateId('BATCH');
@@ -2970,6 +3260,34 @@ ${JSON.stringify(packJson, null, 2)}`;
         </div>
       </div>
 
+      {/* Laporan Waktu Ujian */}
+      <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+          <div className="text-slate-500 font-semibold">Waktu yang Ditentukan</div>
+          <div className="text-base font-bold mt-1 font-mono">
+            {allocatedSec !== null ? `${formatSeconds(allocatedSec)} (${Math.round(allocatedSec / 60)} menit)` : 'Tanpa batas waktu'}
+          </div>
+        </div>
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+          <div className="text-slate-500 font-semibold">Waktu Sebenarnya Digunakan</div>
+          <div className="text-base font-bold mt-1 font-mono">
+            {actualUsedSec !== null ? formatSeconds(actualUsedSec) : '-'}
+          </div>
+          {Number(attempt.pausedDurationSec || 0) > 0 && (
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Jeda (pause): {formatSeconds(attempt.pausedDurationSec)}
+            </div>
+          )}
+        </div>
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+          <div className="text-slate-500 font-semibold">Mulai & Dikumpulkan</div>
+          <div className="font-semibold mt-1">Mulai: {formatDateID(attempt.startedAt)}</div>
+          <div className="font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5">
+            Kumpul: {formatDateID(attempt.submittedAt)}
+          </div>
+        </div>
+      </div>
+
       {showAiModal && (
         <div className="p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-indigo-950/30 space-y-3 text-xs">
           <div className="font-bold text-sm">Tempel JSON Hasil Penilaian dari AI Eksternal</div>
@@ -2994,7 +3312,6 @@ ${JSON.stringify(packJson, null, 2)}`;
         </div>
       )}
 
-      {/* Detail Review Per Soal */}
       <div className="space-y-4">
         {snapshots.map((q, idx) => {
           const res = (attempt.itemResults || {})[q.questionId] || {};
@@ -3055,7 +3372,7 @@ ${JSON.stringify(packJson, null, 2)}`;
 }
 
 // ============================================================================
-// FLASHCARDS MODULE (SPACED REPETITION + IMPORT/EXPORT CSV + GAMBAR URL/UPLOAD)
+// FLASHCARDS MODULE
 // ============================================================================
 
 function FlashcardsView({ flashcards, onUpdateFlashcards, notify }) {
@@ -3517,7 +3834,6 @@ function FlashcardsView({ flashcards, onUpdateFlashcards, notify }) {
         </div>
       )}
 
-      {/* Tambah Kartu Baru Manual */}
       <div className="p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 text-xs">
         <div className="font-bold text-sm">Tambah Kartu Flashcard Baru</div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -3654,7 +3970,6 @@ function FlashcardsView({ flashcards, onUpdateFlashcards, notify }) {
         </div>
       </div>
 
-      {/* Daftar Deck */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {decks.map((d) => (
           <div
@@ -3726,6 +4041,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
       'optionB',
       'optionC',
       'optionD',
+      'optionE',
       'correctAnswer',
       'tolerance',
       'matchingPairs',
@@ -3757,6 +4073,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
         'Kiri bawah (menurun)',
         'Tetap pada kurva yang sama',
         'Vertikal sempurna',
+        'Horizontal sempurna',
         'A',
         '',
         '',
@@ -3786,191 +4103,18 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
         'Memiliki titik puncak di (2,-1)',
         'Terbuka ke bawah',
         'Memotong sumbu Y di (0,-3)',
-        'A,B',
+        'Sumbu simetri di x = 2',
+        'A,B,E',
         '',
         '',
         '',
-        'A dan B',
+        'A, B, dan E',
         'f(x) = (x-1)(x-3), puncak x = -b/2a = 2, f(2) = -1.',
         'Koefisien a = 1 > 0 sehingga parabola terbuka ke atas.',
         '15',
         '15',
         '',
         'CONTOH;Matematika',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-TF-03',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'Practice',
-        'Fisika',
-        'Termodinamika',
-        'Easy',
-        'true_false',
-        '',
-        'Pada proses isotermal gas ideal, energi dalam sistem tidak mengalami perubahan (ΔU = 0).',
-        '',
-        '',
-        'True',
-        'False',
-        '',
-        '',
-        'TRUE',
-        '',
-        '',
-        '',
-        'True',
-        'ΔU = 3/2 nRΔT = 0 karena suhu konstan.',
-        'Hukum I Termodinamika pada proses isotermal: Q = W.',
-        '10',
-        '10',
-        '',
-        'CONTOH;Fisika',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-FB-04',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'Practice',
-        'Biologi',
-        'Genetika',
-        'Easy',
-        'fill_blank',
-        '',
-        'Basa nitrogen adenin (A) pada rantai DNA selalu berpasangan dengan basa ... melalui dua ikatan hidrogen.',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'Timin|Thymine',
-        '',
-        '',
-        '',
-        'Timin',
-        'Aturan Chargaff: A berpasangan dengan T, G berpasangan dengan C.',
-        'Ikatan hidrogen antara A-T berjumlah 2.',
-        '10',
-        '10',
-        '',
-        'CONTOH;Biologi',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-NUM-05',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'OSN',
-        'Fisika',
-        'Gerak Parabola',
-        'Medium',
-        'numerical',
-        '',
-        'Sebuah peluru ditembakkan dengan kecepatan awal 20 m/s pada sudut elevasi 30° (g = 10 m/s²). Hitung tinggi maksimum dalam meter!',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '5',
-        '0.05',
-        '',
-        '',
-        '5 meter',
-        'h_max = (v0² sin² 30°) / (2g) = (400 * 0.25) / 20 = 5 m.',
-        'Gunakan komponen kecepatan vertikal v0y = v0 sin θ.',
-        '15',
-        '15',
-        '',
-        'CONTOH;Fisika',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-MAT-06',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'UTBK',
-        'Kimia',
-        'Larutan',
-        'Medium',
-        'matching',
-        '',
-        'Pasangkan jenis larutan berikut dengan sifat daya hantar listriknya:',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'HCl 1M::Elektrolit Kuat|CH3COOH 1M::Elektrolit Lemah|C6H12O6 1M::Nonelektrolit',
-        '',
-        'HCl -> Elektrolit Kuat; CH3COOH -> Elektrolit Lemah; Glukosa -> Nonelektrolit',
-        'Asam kuat terionisasi sempurna dalam air.',
-        'Derajat ionisasi menentukan kekuatan daya hantar listrik larutan.',
-        '15',
-        '15',
-        '',
-        'CONTOH;Kimia',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-SA-07',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'Practice',
-        'Informatika',
-        'Jaringan',
-        'Easy',
-        'short_answer',
-        '',
-        'Protokol standar yang digunakan untuk menerjemahkan nama domain menjadi alamat IP disebut...',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'DNS|Domain Name System',
-        '',
-        '',
-        '',
-        'DNS (Domain Name System)',
-        'DNS bekerja pada port 53 untuk resolusi nama domain.',
-        'Tanpa DNS pengguna harus menghafal alamat IP numerik.',
-        '10',
-        '10',
-        '',
-        'CONTOH;Informatika',
-      ],
-      [
-        'CONTOH',
-        'CONTOH-ESSAY-08',
-        '[CONTOH] Paket Soal Terstruktur 8 Tipe',
-        'OSN',
-        'Ekonomi',
-        'Penawaran',
-        'Hard',
-        'essay',
-        'Stimulus Fungsi Penawaran',
-        'Diberikan fungsi penawaran Qs = -10 + 3P. Lengkapi tabel berikut, lalu analisis hubungan harga dan jumlah yang ditawarkan.\n\n[[TABLE]]\nHarga (P) | Qs = -10 + 3P\n10 | ?\n15 | ?\n20 | ?\n[[/TABLE]]',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'SUB-1::Hitung nilai Qs untuk P = 10, 15, dan 20!::15|SUB-2::Jelaskan hukum penawaran berdasarkan hasil perhitungan tabel tersebut!::15',
-        'Untuk P=10 -> Qs=20; P=15 -> Qs=35; P=20 -> Qs=50. Hubungan positif sesuai hukum penawaran.',
-        'Substitusikan masing-masing nilai P ke persamaan Qs = -10 + 3P.',
-        'Koefisien P bernilai positif (+3) menunjukkan kemiringan positif.',
-        '30',
-        '30',
-        'SUB-1::Ketepatan Perhitungan Tabel::15|SUB-2::Analisis Hukum Penawaran::15',
-        'CONTOH;Ekonomi;Essay',
       ],
     ];
 
@@ -3980,7 +4124,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
       ...sampleRows.map((r) => r.map(escapeCsv).join(',')),
     ].join('\n');
 
-    downloadFile('Nawaca_Template_Terstruktur_8_Tipe.csv', csvContent, 'text/csv;charset=utf-8;');
+    downloadFile('Nawaca_Template_Terstruktur_A_E.csv', csvContent, 'text/csv;charset=utf-8;');
   };
 
   const handleCsvFileUpload = (e) => {
@@ -4153,7 +4297,7 @@ function GoogleSheetsAndBackupView({ db, setDb, notify }) {
     setCsvPreviewRows([]);
   };
 
-const handlePushToGSheet = async () => {
+  const handlePushToGSheet = async () => {
     if (!gsheetUrl.trim()) {
       notify('Masukkan URL Web App Google Apps Script terlebih dahulu.', 'error');
       return;
@@ -4237,13 +4381,12 @@ const handlePushToGSheet = async () => {
         </p>
       </div>
 
-      {/* Bagian 1: Import CSV Massal */}
       <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-bold text-base">1. Import Soal Massal (CSV Terstruktur - Semua Tipe)</h2>
+            <h2 className="font-bold text-base">1. Import Soal Massal (CSV Terstruktur - Opsi A–E)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unduh template CSV berisi contoh semua tipe soal (termasuk tabel & stimulus essay), lalu unggah kembali.
+              Unduh template CSV berisi contoh semua tipe soal hingga 5 opsi (A–E), lalu unggah kembali.
             </p>
           </div>
           <button
@@ -4251,7 +4394,7 @@ const handlePushToGSheet = async () => {
             onClick={handleDownloadCsvTemplate}
             className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5"
           >
-            <Download className="w-4 h-4" /> Unduh Template CSV (8 Tipe Soal)
+            <Download className="w-4 h-4" /> Unduh Template CSV (A–E)
           </button>
         </div>
 
@@ -4349,7 +4492,6 @@ const handlePushToGSheet = async () => {
         )}
       </div>
 
-      {/* Bagian 2: Google Sheets Database Bridge */}
       <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -4416,7 +4558,6 @@ const handlePushToGSheet = async () => {
         )}
       </div>
 
-      {/* Bagian 3: Full Backup & Restore */}
       <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-bold text-base">3. Full Backup & Restore Lokal (JSON)</h2>
@@ -4662,6 +4803,25 @@ export default function App() {
     }));
   };
 
+  const handleRenamePackage = (oldName, newName) => {
+    const cleanNew = String(newName || '').trim();
+    if (!oldName || !cleanNew) return;
+    setDb((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) =>
+        q.name === oldName ? { ...q, name: cleanNew, updatedAt: new Date().toISOString() } : q
+      ),
+    }));
+  };
+
+  const handleDeletePackage = (pkgName) => {
+    if (!pkgName) return;
+    setDb((prev) => ({
+      ...prev,
+      questions: prev.questions.filter((q) => q.name !== pkgName),
+    }));
+  };
+
   const handleStartExamFromTemplate = (tpl) => {
     const pool = db.questions.filter((q) => tpl.questionIds?.includes(q.questionId));
     if (pool.length === 0) {
@@ -4678,7 +4838,7 @@ export default function App() {
     const limit = Number(tpl.settings?.questionLimit) || ordered.length;
     ordered = ordered.slice(0, limit);
 
-const snapshots = ordered.map((q) => {
+    const snapshots = ordered.map((q) => {
       const copy = JSON.parse(JSON.stringify(q));
       if (
         tpl.settings?.shuffleOptions &&
@@ -4708,6 +4868,7 @@ const snapshots = ordered.map((q) => {
     });
 
     const durationMin = Number(tpl.settings?.examDurationMinutes ?? 30);
+    const allocatedSeconds = durationMin > 0 ? durationMin * 60 : null;
     const attemptId = generateId('ATT');
 
     const newAttempt = {
@@ -4716,7 +4877,10 @@ const snapshots = ordered.map((q) => {
       title: tpl.title,
       status: 'in_progress',
       startedAt: new Date().toISOString(),
-      deadlineMs: durationMin > 0 ? Date.now() + durationMin * 60 * 1000 : null,
+      allocatedSeconds,
+      pausedDurationSec: 0,
+      remainingSec: allocatedSeconds,
+      deadlineMs: allocatedSeconds !== null ? Date.now() + allocatedSeconds * 1000 : null,
       settings: tpl.settings || {},
       snapshots,
       answers: {},
@@ -4731,6 +4895,27 @@ const snapshots = ordered.map((q) => {
     }));
     setActiveAttemptId(attemptId);
     setActiveTab('cbt');
+  };
+
+  const handleStartDrillQuestions = (drillTitle, qIds) => {
+    const uniqueIds = Array.from(new Set(qIds));
+    if (uniqueIds.length === 0) return;
+    handleStartExamFromTemplate({
+      templateId: generateId('DRILL'),
+      title: drillTitle,
+      questionIds: uniqueIds,
+      settings: {
+        questionLimit: uniqueIds.length,
+        examDurationMinutes: 20,
+        showTimer: true,
+        shuffleQuestions: true,
+        shuffleOptions: true,
+        allowPause: true,
+        autoSubmit: true,
+        allowBackNavigation: true,
+        passingScore: 70,
+      },
+    });
   };
 
   const activeAttempt = useMemo(
@@ -4756,7 +4941,6 @@ const snapshots = ordered.map((q) => {
 
   return (
     <div className="min-h-screen bg-slate-50/60 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
-      {/* Sidebar Desktop */}
       {activeTab !== 'cbt' && (
         <aside className="hidden md:flex md:w-64 md:flex-col border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 justify-between">
           <div className="space-y-6">
@@ -4799,7 +4983,6 @@ const snapshots = ordered.map((q) => {
         </aside>
       )}
 
-      {/* Mobile Header */}
       {activeTab !== 'cbt' && (
         <div className="md:hidden flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="flex items-center gap-2 font-bold">
@@ -4832,7 +5015,6 @@ const snapshots = ordered.map((q) => {
         </div>
       )}
 
-      {/* Main Content */}
       <main className="flex-1 p-5 sm:p-8 max-w-7xl w-full mx-auto">
         {toast && (
           <div
@@ -4854,9 +5036,15 @@ const snapshots = ordered.map((q) => {
               }))
             }
             onSubmitAttempt={(att) => {
+              const finalPauseSec =
+                (att.pausedDurationSec || 0) +
+                (att.pausedAtMs ? Math.max(0, Math.round((Date.now() - att.pausedAtMs) / 1000)) : 0);
               const scored = recalculateAttemptScores({
                 ...att,
                 status: 'completed',
+                deadlineMs: null,
+                pausedAtMs: null,
+                pausedDurationSec: finalPauseSec,
                 submittedAt: new Date().toISOString(),
               });
               setDb((prev) => ({
@@ -4874,12 +5062,23 @@ const snapshots = ordered.map((q) => {
             }}
           />
         ) : activeTab === 'dashboard' ? (
-          <DashboardView db={db} onNavigate={setActiveTab} onStartTemplate={handleStartExamFromTemplate} />
+          <DashboardView
+            db={db}
+            onNavigate={setActiveTab}
+            onStartTemplate={handleStartExamFromTemplate}
+            onStartDrillQuestions={handleStartDrillQuestions}
+            onResumeAttempt={(id) => {
+              setActiveAttemptId(id);
+              setActiveTab('cbt');
+            }}
+          />
         ) : activeTab === 'bank' ? (
           <QuestionBankView
             questions={db.questions}
             onSaveQuestion={handleSaveQuestion}
             onDeleteQuestions={handleDeleteQuestions}
+            onRenamePackage={handleRenamePackage}
+            onDeletePackage={handleDeletePackage}
             notify={notify}
           />
         ) : activeTab === 'interactive' ? (
@@ -4923,6 +5122,10 @@ const snapshots = ordered.map((q) => {
             <ExamHistoryView
               attempts={db.examAttempts}
               onOpenResult={(id) => setReviewAttemptId(id)}
+              onResumeAttempt={(id) => {
+                setActiveAttemptId(id);
+                setActiveTab('cbt');
+              }}
               onDeleteAttempt={(id) =>
                 setDb((prev) => ({
                   ...prev,
