@@ -4228,41 +4228,6 @@ const handlePushToGSheet = async () => {
     }
   };
 
-  const handlePullFromGSheet = async () => {
-    if (!gsheetUrl.trim()) {
-      notify('Masukkan URL Web App Google Apps Script terlebih dahulu.', 'error');
-      return;
-    }
-    setSyncing(true);
-    try {
-      const res = await fetch(gsheetUrl.trim());
-      const json = await res.json();
-      const incoming = json?.data ?? json?.payload ?? null;
-      if (json?.status === 'ok' || json?.status === 'success') {
-        if (!incoming || typeof incoming !== 'object') {
-          notify('Terhubung ke Google Sheets, tetapi belum ada data cadangan tersimpan.');
-          return;
-        }
-        const syncTime = json.syncedAt || new Date().toISOString();
-        setDb((prev) => ({
-          ...prev,
-          questions: Array.isArray(incoming.questions) ? incoming.questions : prev.questions,
-          quizTemplates: Array.isArray(incoming.quizTemplates) ? incoming.quizTemplates : prev.quizTemplates,
-          examAttempts: Array.isArray(incoming.examAttempts) ? incoming.examAttempts : prev.examAttempts,
-          flashcards: Array.isArray(incoming.flashcards) ? incoming.flashcards : prev.flashcards,
-          settings: { ...prev.settings, gsheetUrl: gsheetUrl.trim(), lastSyncAt: syncTime },
-        }));
-        notify('Pull data dari Google Sheets berhasil!');
-      } else {
-        notify(`Gagal menarik data: ${json?.message || 'Respons tidak dikenali'}`, 'error');
-      }
-    } catch (e) {
-      notify(`Gagal terhubung ke Google Sheets: ${e.message}`, 'error');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   return (
     <div className="space-y-8">
       <div>
